@@ -29,13 +29,29 @@ class _PageMDBuilder(_MDBuilder):
         # dropped rather than absorbed as prose — a page containing one can
         # never be reconstructed word-for-word and must come back "locked".
         self.foreign_div_depth = 0
+        # Article photos: <figure>s, optionally grouped in an outer gallery
+        # <figure>. One block per group, one ![caption](src) line per photo.
+        self.figure_depth = 0
+        self.photos = []
+        self.photo_src = None
+        self.caption = None
 
     def handle_starttag(self, tag, attrs):
         if self.foreign_div_depth:
             if tag == "div":
                 self.foreign_div_depth += 1
             return
-        if tag == "div" and dict(attrs).get("class") != "table-wrap":
+        if tag == "figure":
+            if not self.figure_depth:
+                self._close_block()
+                self.photos = []
+            self.figure_depth += 1
+        elif self.figure_depth:
+            if tag == "img":
+                self.photo_src = dict(attrs).get("src", "")
+            elif tag == "figcaption":
+                self.caption = []
+        elif tag == "div" and dict(attrs).get("class") != "table-wrap":
             self.foreign_div_depth = 1
         elif tag == "cite":
             self.cite = ([], [])
@@ -49,7 +65,16 @@ class _PageMDBuilder(_MDBuilder):
             if tag == "div":
                 self.foreign_div_depth -= 1
             return
-        if tag == "cite":
+        if self.figure_depth:
+            if tag == "figcaption":
+                text = re.sub(r"\s+", " ", "".join(self.caption or [])).strip()
+                self.photos.append(f"![{text}]({self.photo_src})")
+                self.caption = None
+            elif tag == "figure":
+                self.figure_depth -= 1
+                if not self.figure_depth and self.photos:
+                    self.blocks.append("\n".join(self.photos))
+        elif tag == "cite":
             name = re.sub(r"\s+", " ", "".join(self.cite[0])).strip()
             role = re.sub(r"\s+", " ", "".join(self.cite[1])).strip(" ,–—-")
             line = f"> — **{name}**" if name else ""
@@ -66,7 +91,10 @@ class _PageMDBuilder(_MDBuilder):
     def handle_data(self, data):
         if self.foreign_div_depth:
             return
-        if self.cite is not None:
+        if self.figure_depth:
+            if self.caption is not None:
+                self.caption.append(data)
+        elif self.cite is not None:
             self.cite[0 if self.cite_strong else 1].append(data)
         else:
             super().handle_data(data)
@@ -107,7 +135,8 @@ def page_to_md(page_html):
                    page_html)
     cover = html.unescape(cover) if cover else None
     alt = cover if cover and cover != title else None
-    caption = _text(_first(r"<figcaption>(.*?)</figcaption>", page_html))
+    cover_html = _first(r'<section class="article-cover">(.*?)</section>', page_html)
+    caption = _text(_first(r"<figcaption>(.*?)</figcaption>", cover_html or ""))
 
     body_html = _first(
         r'<div class="article-prose">(.*?)<div class="article-back">', page_html)

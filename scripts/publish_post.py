@@ -45,6 +45,12 @@ SITE = site_meta.SITE
 # Cards: two columns above 860px, one below (see aktuelles/index.html).
 SIZES_ARTICLE = "(min-width: 1240px) 1180px, 94vw"
 SIZES_CARD = "(min-width: 861px) 570px, 94vw"
+SIZES_FIGURE = "(min-width: 861px) 700px, 90vw"
+SIZES_GALLERY = "(min-width: 861px) 350px, 90vw"
+
+# A photo in the article: a line of its own, ![caption](/assets/blog/….jpg).
+# Several such lines directly below each other become a gallery.
+IMAGE = re.compile(r"^\s*!\[(.+)\]\((/assets/blog/[\w.-]+\.jpg)\)\s*$")
 
 
 def load_posts():
@@ -237,6 +243,24 @@ def split_attribution(line):
     return s, ""
 
 
+def figure(caption, src, lang, sizes, ind):
+    """One article photo with its caption."""
+    try:
+        im = cover_images.body_image(os.path.join(ROOT, src.lstrip("/")))
+    except cover_images.CoverError as e:
+        raise PublishError(str(e))
+    caption = smart_quotes(esc(caption.strip()), *LANGS[lang]["quotes"])
+    srcset = ", ".join(f"{src[:-4]}-{w}.webp {w}w" for w in im["widths"])
+    srcset = f' srcset="{srcset}" sizes="{sizes}"' if srcset else ""
+    cls = "article-figure is-portrait" if im["height"] > im["width"] else "article-figure"
+    alt = caption.replace('"', "&quot;")
+    return (f'{ind}<figure class="{cls}">\n'
+            f'{ind}  <img src="{src}" alt="{alt}" loading="lazy" width="{im["width"]}" '
+            f'height="{im["height"]}"{srcset}>\n'
+            f"{ind}  <figcaption>{caption}</figcaption>\n"
+            f"{ind}</figure>")
+
+
 def md_to_blocks(md, lang):
     """Convert the manuscript body into the site's article markup."""
     lines = md.split("\n")
@@ -262,6 +286,21 @@ def md_to_blocks(md, lang):
             level = min(len(m.group(1)), 3)
             out.append(f"{ind}<h{level}>{inline(m.group(2).strip(), lang)}</h{level}>")
             i += 1
+            continue
+
+        # photo(s) -> figure / gallery
+        if IMAGE.match(line):
+            photos = []
+            while i < len(lines) and IMAGE.match(lines[i]):
+                photos.append(IMAGE.match(lines[i]).groups())
+                i += 1
+            if len(photos) == 1:
+                out.append(figure(*photos[0], lang, SIZES_FIGURE, ind))
+            else:
+                block = [f'{ind}<figure class="article-gallery">']
+                block += [figure(*p, lang, SIZES_GALLERY, ind + "  ") for p in photos]
+                block.append(f"{ind}</figure>")
+                out.append("\n".join(block))
             continue
 
         # blockquote -> pull quote
@@ -334,7 +373,7 @@ def md_to_blocks(md, lang):
 
         # paragraph (join wrapped lines)
         para = []
-        while i < len(lines) and lines[i].strip() and not re.match(
+        while i < len(lines) and lines[i].strip() and not IMAGE.match(lines[i]) and not re.match(
                 r"^\s*(#{2,6}\s|>|[-*+]\s)", lines[i]):
             para.append(lines[i].strip())
             i += 1
@@ -373,6 +412,7 @@ def parse_md(text, lang, subtitle_mode="auto"):
 # --------------------------------------------------------------------------
 def words(text):
     t = htmllib.unescape(text)
+    t = re.sub(r"(?<=\])\(/assets/blog/[^)\s]*\)", " ", t)     # photo path, not wording
     t = re.sub(r"\S*@\S*\.\w+\S*", " EMAIL ", t)
     t = re.sub(r"^\s*\|[\s:|-]+\|\s*$", " ", t, flags=re.M)   # table rule row
     t = t.replace("|", " ")
@@ -1057,6 +1097,10 @@ def build_post(md_text, image_path, lang, date, author=None, slug=None, tag=None
     files += [os.path.relpath(os.path.join(POSTS_DIR, s + ".html"), ROOT) for s in siblings
               if os.path.exists(os.path.join(POSTS_DIR, s + ".html"))]
     files.append("sitemap.xml")
+    # photos in the article are already on disk; they just have to be committed
+    for src in dict.fromkeys(m.group(2) for m in map(IMAGE.match, body_md.split("\n")) if m):
+        files += [os.path.relpath(p, ROOT) for p in
+                  cover_images.body_image(os.path.join(ROOT, src.lstrip("/")))["files"]]
 
     # ---- author page --------------------------------------------------------
     # Originals and translations both get a card; translations are marked with
@@ -1170,6 +1214,8 @@ def delete_post(slug):
     drop(os.path.join(POSTS_DIR, slug + ".html"))
     for cover in cover_images.all_files(slug, IMG_DIR):
         drop(cover)
+    for photo in cover_images.body_files(slug, IMG_DIR):
+        drop(photo)
     drop(os.path.join(MANUSCRIPTS_DIR, slug + ".md"))
 
     index_html = remove_card(open(INDEX, encoding="utf-8").read(), slug)

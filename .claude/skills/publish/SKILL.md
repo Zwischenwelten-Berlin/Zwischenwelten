@@ -76,6 +76,20 @@ None of this touches article text, so it applies to locked posts as well.
 `scripts/backfill_seo.py` was the one-time migration of the posts that predate this; it
 is idempotent and safe to re-run.
 
+## Photos inside the article
+
+Only the cover goes through `--image`. For photos in the text, first create the optimised
+set (numbered in the order given, metadata stripped):
+
+```bash
+python3 scripts/cover_images.py <slug> photo1.jpg photo2.jpg
+```
+
+Then put each one on its own line in the manuscript, where the author placed it, with the
+caption in the brackets: `![Caption. Foto: Name](/assets/blog/<slug>-bild-01.jpg)`.
+Such lines directly below each other (no blank line) become a two-column gallery. The
+photos are listed in `files` and removed together with the post.
+
 ## Author pages
 
 Authors can have a profile page at `journalistennetzwerk/<author-id>.html`, where
